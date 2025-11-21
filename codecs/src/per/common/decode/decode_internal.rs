@@ -121,14 +121,26 @@ fn decode_indefinite_length_determinent_common(
         if !second {
             data.decode_bits_as_integer(14, false)?
         } else {
-            let length = data.decode_bits_as_integer(6, false)?;
+            let mut length = data.decode_bits_as_integer(6, false)? as usize;
+            log::trace!("self.decode_offset: {}", &data.decode_offset);
             if !(1..=4).contains(&length) {
                 return Err(PerCodecError::new(
                     PerCodecErrorCause::Generic,
                     "The value should be 1 to 4",
                 ));
             } else {
-                length * 16384
+                // Proceed with de-fragmentation 
+                // Refer  ITU X.691 Section 10.9 Note 2. Actual procedure in 10.9.3.6 -> 10.9.3.8
+                // Section 11.x in version here: https://www.itu.int/rec/T-REC-X.691-202102-I 
+                length = length * 16384;
+                let mut fragmented = true;
+                let mut next_length: usize;
+
+                while fragmented {
+                    (fragmented, next_length) = data.splice_length_fragment(length)?;
+                    length = length + next_length;
+                }
+                length as i128
             }
         }
     };

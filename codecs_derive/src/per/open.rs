@@ -54,7 +54,7 @@ pub(super) fn generate_per_codec_for_asn_open_type(
                     #(#variant_encode_tokens)*
                 };
                 let length = inner.length_in_bytes();
-                let _ = #ty_encode_path(data, None, None, false, length)?;
+                // let _ = #ty_encode_path(data, None, None, false, length)?;
                 data.append_aligned(&mut inner);
                 Ok(())
         }

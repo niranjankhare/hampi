@@ -414,8 +414,82 @@ impl PerCodecData {
     /// Append one encoding to another preserving byte alignment.
     /// This is useful when encoding an open type.
     pub fn append_aligned(&mut self, other: &mut Self) {
-        self.align();
         other.align();
-        self.append_bits(&other.bits)
+        let remaining_length = other.length_in_bytes();
+        let last = if remaining_length >= 16384 {
+            let partial = remaining_length % 16384;
+            let last_chunk: BitVec<u8, Msb0> =
+                other.bits.split_off((remaining_length - partial) * 8);
+            log::trace!(
+                "PerCodecData: 16k fragments:{}",
+                other.bits.len() / (16384 * 8)
+            );
+
+            let mut chunks = other.bits.chunks(65536 * 8);
+            while let Some(chunk_to_add) = chunks.next() {
+                self.encode_length_fragment(&chunk_to_add.to_bitvec());
+            }
+            last_chunk.to_bitvec()
+        } else {
+            other.bits.to_bitvec()
+        };
+
+        self.align();
+        log::trace!("PerCodecData: last fragment length: {}", last.len() / 8);
+        let _ =
+            crate::aper::encode::encode_length_determinent(self, None, None, false, last.len() / 8);
+        self.align();
+        self.append_bits(&last.as_bitslice());
+    }
+
+    /// Encode a length fragment for fragmented length encoding. See issue 132
+    fn encode_length_fragment(&mut self, chunk: &bitvec::slice::BitSlice<u8, Msb0>) {
+        log::trace!("encoding chunk (bytes) is: {}", chunk.len() / 8);
+
+        let num_sixteenk_chunks = (chunk.len() / (16384 * 8)) as u8;
+        let byte = (0xc0 | num_sixteenk_chunks) as u8;
+        self.align();
+        self.append_bits(byte.view_bits::<Msb0>());
+
+        log::trace!(
+            "encoding length fragment byte: {:02x}, followed by chunk",
+            byte
+        );
+        self.append_bits(chunk);
+    }
+
+    /// Removes the fragmented length byte at given index 
+    /// from the value stiching the fragments together
+    fn pop_length_byte(&mut self, index: usize) -> BitVec<u8, Msb0> {
+        self.bits.drain(index..index + 8).collect()
+    }
+
+    /// Splices the following fragment returning its lenghth and
+    /// a boolean indicating if more fragments follow
+    fn splice_length_fragment(&mut self, index: usize) -> Result<(bool, usize), PerCodecError> {
+        let mut length: usize;
+        let length_offset = self.decode_offset + (index) * 8;
+        let mut first_length_byte: BitVec<u8, Msb0> =
+            self.pop_length_byte(length_offset);
+        let mut fragmented = false;
+        if first_length_byte.leading_ones() == 1 {
+            first_length_byte.append(&mut self.pop_length_byte(length_offset));
+            length = first_length_byte[1..].load_be::<u16>() as usize;
+        } else {
+            length = if first_length_byte.leading_ones() == 2 {
+                fragmented = true;
+                length = first_length_byte[2..].load_be::<u8>() as usize;
+                if !(1..=4).contains(&length) {
+                    return Err(PerCodecError::new(
+                        PerCodecErrorCause::Generic,
+                        "The value should be 1 to 4",
+                    ));
+                }
+                length * 16384
+            } else {
+                first_length_byte[1..].load_be::<u8>() as usize
+            };
+        }
+        Ok((fragmented, length as usize))
     }
 }
